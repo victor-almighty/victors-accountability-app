@@ -1,0 +1,18 @@
+{
+  "name": "victors-accountability-app",
+  "version": "1.0.0",
+  "description": "MVP accountability app with Twilio SMS and OpenAI planning",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "dayjs": "^1.11.13",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "openai": "^4.86.2",
+    "twilio": "^5.4.2"
+  }
+}

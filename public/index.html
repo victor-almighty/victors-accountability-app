@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Victor's Accountability App</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <section class="card">
+        <h1>Victor's Accountability App</h1>
+        <form id="signupForm">
+          <label for="phone">US phone number</label>
+          <input id="phone" name="phone" required placeholder="(404) 555-1234" />
+
+          <div class="checkbox-row">
+            <input id="consent" name="consent" type="checkbox" required />
+            <label for="consent" class="small">
+              I agree to receive recurring messages from Victor's Accountability App. Msg &amp; data rates may apply.
+              Reply STOP to unsubscribe, HELP for help. See
+              <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>
+              and <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a>.
+            </label>
+          </div>
+
+          <button type="submit">Get Started</button>
+        </form>
+
+        <div id="result"></div>
+      </section>
+
+      <footer>
+        <a href="/privacy">Privacy Policy</a> |
+        <a href="/terms">Terms and Conditions</a> |
+        Contact: <a href="mailto:support@victorsaccountabilityapp.com">support@victorsaccountabilityapp.com</a>
+      </footer>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
