@@ -101,6 +101,28 @@ button:hover {
   padding-left: 1rem;
 }
 
+.page-nav {
+  display: flex;
+  gap: 0.6rem;
+  margin-bottom: 0.9rem;
+}
+
+.page-nav a {
+  display: inline-block;
+  padding: 0.45rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: var(--accent-dark);
+  background: #fbf8f2;
+  font-weight: 600;
+}
+
+.page-nav a.active {
+  background: #d8efe9;
+  border-color: #8fc8bc;
+}
+
 footer {
   margin-top: 2rem;
   padding-top: 1rem;

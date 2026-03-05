@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Web SMS Simulator | Victor's Accountability App</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <style>
+      .chat-shell {
+        max-width: 860px;
+        margin: 0 auto;
+      }
+      .chat-header {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+        align-items: end;
+      }
+      .chat-header .field {
+        flex: 1;
+        min-width: 220px;
+      }
+      .chat-window {
+        margin-top: 1rem;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 0.8rem;
+        background: #fff;
+        min-height: 420px;
+        max-height: 520px;
+        overflow-y: auto;
+      }
+      .row {
+        display: flex;
+        margin: 0.5rem 0;
+      }
+      .row.user {
+        justify-content: flex-end;
+      }
+      .bubble {
+        max-width: 76%;
+        padding: 0.6rem 0.8rem;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        font-size: 0.97rem;
+      }
+      .row.victor .bubble {
+        background: #eef7ff;
+      }
+      .row.user .bubble {
+        background: #ddf6e9;
+      }
+      .meta {
+        font-size: 0.74rem;
+        color: #6c727f;
+        margin-top: 0.25rem;
+      }
+      .composer {
+        display: flex;
+        gap: 0.6rem;
+        margin-top: 0.8rem;
+        align-items: stretch;
+      }
+      .composer input {
+        flex: 1 1 auto;
+        width: auto;
+        min-width: 0;
+      }
+      .composer button {
+        width: auto;
+        margin-top: 0;
+        flex: 0 0 160px;
+      }
+      .quick-actions {
+        margin-top: 0.8rem;
+        display: flex;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+      }
+      .quick-actions button {
+        width: auto;
+        margin-top: 0;
+      }
+      .status {
+        margin-top: 0.6rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container chat-shell">
+      <nav class="page-nav" aria-label="Primary">
+        <a href="/">SMS Signup</a>
+        <a class="active" href="/simulator">Simulator</a>
+      </nav>
+
+      <section class="card">
+        <h1>Web SMS Simulator</h1>
+        <p class="small">Simulate the exact SMS flow locally without carrier delivery.</p>
+
+        <div class="chat-header">
+          <div class="field">
+            <label for="fromPhone">From phone (test user)</label>
+            <input id="fromPhone" placeholder="(404) 555-1234" />
+          </div>
+          <button id="startBtn" type="button">Start / Reset User</button>
+          <button id="loadBtn" type="button">Load History</button>
+          <button id="clearBtn" type="button">Clear / Reset</button>
+        </div>
+
+        <div id="chat" class="chat-window"></div>
+
+        <div class="quick-actions">
+          <button id="triggerMorning" type="button">Trigger Morning</button>
+          <button id="triggerMidday" type="button">Trigger Midday</button>
+          <button id="triggerEvening" type="button">Trigger Evening</button>
+        </div>
+
+        <div class="composer">
+          <input id="messageInput" placeholder="Type as user and press Enter..." />
+          <button id="sendBtn" type="button">Send</button>
+        </div>
+        <div class="small">Type as the user, press Enter to send.</div>
+
+        <div id="status" class="status small"></div>
+      </section>
+    </main>
+
+    <script>
+      const fromPhoneEl = document.getElementById('fromPhone');
+      const messageInputEl = document.getElementById('messageInput');
+      const chatEl = document.getElementById('chat');
+      const statusEl = document.getElementById('status');
+      const initialVictorMessage =
+        "Hey, I'm Victor. I help you stay accountable to the things that matter most. We keep it simple. Three goals a day. So I can address you properly, what's your name? Example: John Doe";
+
+      function normalizeUsPhoneToE164(input) {
+        const digits = String(input || '').replace(/\D/g, '');
+        if (digits.length < 10) return null;
+        if (digits.length > 11) return null;
+        if (digits.length === 11 && !digits.startsWith('1')) return null;
+        const normalizedTen = digits.length === 10 ? digits : digits.slice(1);
+        return `+1${normalizedTen}`;
+      }
+
+      function formatTime(ts) {
+        try {
+          return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        } catch (_) {
+          return '';
+        }
+      }
+
+      function appendBubble(side, text, meta = '') {
+        const row = document.createElement('div');
+        row.className = `row ${side}`;
+
+        const wrap = document.createElement('div');
+        const bubble = document.createElement('div');
+        bubble.className = 'bubble';
+        bubble.textContent = text;
+        wrap.appendChild(bubble);
+
+        if (meta) {
+          const metaEl = document.createElement('div');
+          metaEl.className = 'meta';
+          metaEl.textContent = meta;
+          wrap.appendChild(metaEl);
+        }
+
+        row.appendChild(wrap);
+        chatEl.appendChild(row);
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
+
+      function clearChat() {
+        chatEl.innerHTML = '';
+      }
+
+      async function loadHistory() {
+        const phone = normalizeUsPhoneToE164(fromPhoneEl.value);
+        if (!phone) {
+          statusEl.textContent = 'Enter a valid US phone number.';
+          return;
+        }
+
+        const response = await fetch(`/api/dev/messages?phone=${encodeURIComponent(phone)}`);
+        const data = await response.json();
+
+        if (!response.ok) {
+          statusEl.textContent = data.error || 'Failed to load history.';
+          return;
+        }
+
+        clearChat();
+        if (!data.user) {
+          statusEl.textContent = 'No user yet for this phone. Click Start / Reset User.';
+          return;
+        }
+
+        for (const m of data.timeline || []) {
+          const side = m.side === 'victor' ? 'victor' : 'user';
+          const label = side === 'victor' ? 'Victor' : 'You';
+          const meta = `${label} • ${formatTime(m.at)}`;
+          appendBubble(side, m.body, meta);
+        }
+
+        statusEl.textContent = `Loaded ${data.timeline?.length || 0} messages. Current step: ${data.user.step}`;
+      }
+
+      async function startOrResetUser() {
+        const phone = normalizeUsPhoneToE164(fromPhoneEl.value);
+        if (!phone) {
+          statusEl.textContent = 'Enter a valid US phone number.';
+          return;
+        }
+
+        const response = await fetch('/api/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone, consent: true })
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          statusEl.textContent = data.error || 'Failed to start user.';
+          return;
+        }
+
+        clearChat();
+        appendBubble('victor', initialVictorMessage, 'Victor • now');
+        statusEl.textContent = 'User initialized. Continue chatting below.';
+      }
+
+      async function clearAndResetUser() {
+        const phone = normalizeUsPhoneToE164(fromPhoneEl.value);
+        if (!phone) {
+          statusEl.textContent = 'Enter a valid US phone number before resetting.';
+          return;
+        }
+
+        clearChat();
+
+        const response = await fetch('/api/dev/reset-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone })
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          statusEl.textContent = data.error || 'Reset failed.';
+          return;
+        }
+
+        appendBubble('victor', initialVictorMessage, 'Victor • now');
+        statusEl.textContent = 'Conversation reset. User is back at the first onboarding step.';
+      }
+
+      async function sendUserMessage() {
+        const phone = normalizeUsPhoneToE164(fromPhoneEl.value);
+        const body = messageInputEl.value.trim();
+
+        if (!phone) {
+          statusEl.textContent = 'Enter a valid US phone number.';
+          return;
+        }
+        if (!body) return;
+
+        appendBubble('user', body, 'You • now');
+        messageInputEl.value = '';
+
+        const response = await fetch('/api/dev/simulate-sms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ from: phone, body })
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          appendBubble('victor', data.error || 'Simulation failed.', 'Victor • now');
+          statusEl.textContent = 'Send failed.';
+          return;
+        }
+
+        appendBubble('victor', data.reply, 'Victor • now');
+
+        if (Array.isArray(data.generatedSteps) && data.generatedSteps.length) {
+          for (const step of data.generatedSteps) {
+            appendBubble('victor', step, 'Victor • generated step');
+          }
+        }
+
+        await loadHistory();
+      }
+
+      async function trigger(type) {
+        const phone = normalizeUsPhoneToE164(fromPhoneEl.value);
+        if (!phone) {
+          statusEl.textContent = 'Enter a valid US phone number.';
+          return;
+        }
+
+        const response = await fetch('/api/dev/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone, type })
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          statusEl.textContent = data.error || 'Trigger failed.';
+          return;
+        }
+
+        appendBubble('victor', data.reply, 'Victor • trigger');
+        await loadHistory();
+      }
+
+      document.getElementById('startBtn').addEventListener('click', startOrResetUser);
+      document.getElementById('loadBtn').addEventListener('click', loadHistory);
+      document.getElementById('clearBtn').addEventListener('click', clearAndResetUser);
+      document.getElementById('sendBtn').addEventListener('click', sendUserMessage);
+      document.getElementById('triggerMorning').addEventListener('click', () => trigger('morning'));
+      document.getElementById('triggerMidday').addEventListener('click', () => trigger('midday'));
+      document.getElementById('triggerEvening').addEventListener('click', () => trigger('evening'));
+
+      messageInputEl.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          sendUserMessage();
+        }
+      });
+    </script>
+  </body>
+</html>

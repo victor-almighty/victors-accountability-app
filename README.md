@@ -5,26 +5,23 @@ Phone-only web signup + SMS-driven onboarding and daily accountability loop.
 ## What changed
 
 - Website onboarding is now one step only:
-  - phone number input (E.164)
+  - phone number input (US format accepted, normalized to E.164)
   - required consent checkbox
   - Get Started button
 - Website no longer collects name, email, age, timezone, preferred time, or goals.
 - Backend now creates users with SMS onboarding state:
   - `status='active'`
-  - `step='ASK_FIRST_NAME'`
+  - `step='ASK_FULL_NAME'`
   - `consent_timestamp`
   - `consent_ip`
 - Immediately after signup, app sends:
-  - `Hey! I'm Victor - your accountability pal. What's your first name?`
+  - onboarding intro + full-name request
 - SMS onboarding flow:
-  1. First name
-  2. Last name
-  3. Frequency (`1`, `2`, `3`)
-  4. Preferred morning time
-- Daily loop:
-  - Morning prompt asks for 3 goals
-  - User reply is converted into 3 short step texts (OpenAI)
-  - Check-ins sent by frequency preference
+  1. Full name
+  2. Three goals for today
+  3. Three short plan messages (one per goal) + “I'll check in later today.”
+- Daily loop tools in simulator:
+  - Trigger Morning / Midday / Evening buttons for quick testing
 - STOP/HELP handling remains active and immediate.
 
 ## Run locally
@@ -59,3 +56,63 @@ For local testing:
 ngrok http 3000
 ```
 Use ngrok URL + `/webhooks/twilio/sms` in Twilio Console.
+
+## Web SMS Simulator (for A2P wait time)
+
+The simulator lets you run the same inbound conversation handler used by Twilio, but fully on the web UI.
+
+### Enable
+
+- In `.env`, set:
+  - `ENABLE_DEV_SIMULATOR=true`
+- In production, set it to `false` unless you explicitly want it exposed.
+
+When disabled:
+- `/simulator` returns `404`
+- `/api/dev/*` endpoints return `404`
+- Footer “Simulator (dev)” link stays hidden
+
+### Open
+
+- Start app:
+```bash
+npm start
+```
+- Open:
+  - `http://localhost:3000/simulator`
+
+### How to use
+
+1. Enter a test US phone number.
+2. Click **Start / Reset User**.
+3. Chat in the message box (press Enter or Send).
+4. Use trigger buttons to force daily events:
+   - **Trigger Morning**
+   - **Trigger Midday**
+   - **Trigger Evening**
+5. Use **Load History** anytime to reload timeline from DB logs.
+
+### Example test script
+
+Type these in order:
+
+1. Click **Start / Reset User**
+2. Send: `John Doe`
+3. Send: `wash my car, call my mom and go on a run`
+
+Expected:
+- Victor asks for full name once.
+- Victor asks for 3 goals.
+- Victor sends 3 short goal plan messages (one per goal) plus:
+  - `I'll check in later today.`
+
+### Dev endpoints
+
+- `POST /api/dev/simulate-sms`
+  - body: `{ "from": "+1XXXXXXXXXX", "body": "message text" }`
+  - returns: `{ ok, reply, generatedSteps }`
+- `GET /api/dev/messages?phone=+1XXXXXXXXXX`
+  - returns user state plus inbound/outbound logs and merged timeline
+- `POST /api/dev/trigger`
+  - body: `{ "phone": "+1XXXXXXXXXX", "type": "morning|midday|evening" }`
+  - sends simulated Victor daily prompts and updates step for morning flow

@@ -3,7 +3,9 @@ const OpenAI = require('openai');
 const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 function fallbackSteps(goals) {
-  return goals.slice(0, 3).map((goal, index) => `Goal ${index + 1}: Pick one tiny first step for "${goal}" and do it now.`);
+  return goals.slice(0, 3).map(
+    (goal) => `For "${goal}": 1) Start with 5 minutes. 2) Finish one small part. 3) Mark it done.`
+  );
 }
 
 async function generateSimpleStepsForGoals(goals) {
@@ -16,11 +18,13 @@ async function generateSimpleStepsForGoals(goals) {
 
   const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
   const prompt = [
-    'You are Victor, a simple accountability coach.',
+    'You are Victor, a calm accountability coach.',
     'Return JSON: {"steps": ["...", "...", "..."]}.',
-    'Write exactly 3 short SMS step messages, one for each goal.',
-    'Use 5th-grade reading level. Keep each step under 140 characters.',
-    'Be direct and practical.',
+    'Write exactly 3 short SMS messages, one per goal.',
+    'Each message must include 2 to 4 short action steps.',
+    'Use 5th-grade reading level.',
+    'Keep each message concise and practical, no lecture.',
+    'Human tone, calm and direct.',
     `Goals: ${JSON.stringify(cleanGoals)}`
   ].join('\n');
 

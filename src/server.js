@@ -19,9 +19,21 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 const contactEmail = process.env.CONTACT_EMAIL || 'support@victorsaccountabilityapp.com';
 const appName = "Victor's Accountability App";
+const simulatorEnabled =
+  (process.env.ENABLE_DEV_SIMULATOR || '').toLowerCase() === 'true' || process.env.NODE_ENV !== 'production';
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
+app.get('/simulator', (req, res) => {
+  if (!simulatorEnabled) return res.status(404).send('Not found');
+  return res.sendFile(path.join(process.cwd(), 'public', 'simulator.html'));
+});
+
+app.get('/simulator.html', (req, res) => {
+  if (!simulatorEnabled) return res.status(404).send('Not found');
+  return res.sendFile(path.join(process.cwd(), 'public', 'simulator.html'));
+});
+
 app.use(express.static(path.join(process.cwd(), 'public')));
 
 app.get('/privacy', (_req, res) => {
@@ -57,6 +69,43 @@ function parseFrequency(value) {
   return null;
 }
 
+const INITIAL_ONBOARDING_PROMPT = [
+  "Hey, I'm Victor.",
+  'I help you stay accountable to the things that matter most.',
+  'We keep it simple. Three goals a day.',
+  "So I can address you properly, what's your name? Example: John Doe"
+].join(' ');
+
+function parseFullName(value) {
+  const trimmed = String(value || '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return { firstName: null, lastName: null };
+  const parts = trimmed.split(' ');
+  const firstName = parts.shift() || null;
+  const lastName = parts.join(' ').trim() || null;
+  return { firstName, lastName };
+}
+
+function isAffirmative(value) {
+  const v = String(value || '').trim().toLowerCase();
+  return ['yes', 'y', 'yeah', 'yep', 'correct', 'right'].includes(v);
+}
+
+function isNegative(value) {
+  const v = String(value || '').trim().toLowerCase();
+  return ['no', 'n', 'nope', 'nah', 'wrong'].includes(v);
+}
+
+function parseGoalsDraft(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((x) => String(x).trim()).filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+
 function parseMorningTimeToHHMM(input) {
   const value = (input || '').trim().toLowerCase();
   if (!value) return null;
@@ -90,19 +139,13 @@ function extractThreeGoals(text) {
   const normalized = clean
     .replace(/\r/g, '\n')
     .replace(/[0-9]+[\).:-]\s*/g, '\n')
+    .replace(/\s+\band\b\s+/gi, ', ')
     .replace(/\n+/g, '\n');
 
-  let parts = normalized
+  const parts = normalized
     .split(/\n|,|;/)
     .map((item) => item.trim())
     .filter(Boolean);
-
-  if (parts.length < 3 && clean.toLowerCase().includes(' and ')) {
-    parts = clean
-      .split(/\band\b/i)
-      .map((item) => item.trim())
-      .filter(Boolean);
-  }
 
   return parts.slice(0, 3);
 }
@@ -126,6 +169,193 @@ async function sendAndLog(userId, toPhone, body, messageType) {
   }
 
   return result;
+}
+
+function logOutboundMessage({ userId, toPhone, body, messageType, status = 'simulated', providerSid = null, error = null }) {
+  db.prepare(`
+    INSERT INTO outbound_messages (user_id, to_phone, body, message_type, provider_sid, status, error_message, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(userId, toPhone, body, messageType, providerSid, status, error, dayjs.utc().toISOString());
+}
+
+function buildDailyMessageBody(type, firstName) {
+  if (type === 'morning') {
+    return `Good morning, ${firstName || 'friend'} ☀️ What 3 things do you want to achieve today?`;
+  }
+  if (type === 'midday') {
+    return 'Midday check-in: How is your day going so far? Reply with a quick update.';
+  }
+  return 'Evening recap: What did you get done today, and what is first tomorrow?';
+}
+
+async function deliverMessage({ userId, toPhone, body, messageType, source }) {
+  if (source === 'simulator') {
+    logOutboundMessage({ userId, toPhone, body, messageType, status: 'simulated' });
+    return { sid: null, status: 'simulated', error: null };
+  }
+  return sendAndLog(userId, toPhone, body, messageType);
+}
+
+async function handleInboundMessage({ from, body, source = 'twilio' }) {
+  const keyword = normalizeKeyword(body);
+  const now = dayjs.utc().toISOString();
+
+  if (!from) {
+    return {
+      reply: `${appName}: We could not read your phone number. Reply HELP for support at ${contactEmail}.`,
+      generatedSteps: []
+    };
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE phone_e164 = ?').get(from);
+  const userId = user ? user.id : null;
+
+  db.prepare(
+    'INSERT INTO inbound_messages (user_id, from_phone, body, normalized_keyword, received_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(userId, from, body, keyword, now);
+
+  if (isStopKeyword(body)) {
+    if (user) {
+      db.prepare("UPDATE users SET subscribed = 0, status = 'unsubscribed', step = 'STOPPED', updated_at = ? WHERE id = ?").run(
+        now,
+        user.id
+      );
+    }
+    return {
+      reply: `You are unsubscribed from ${appName} SMS alerts and will receive no further messages.`,
+      generatedSteps: []
+    };
+  }
+
+  if (keyword === 'HELP') {
+    return {
+      reply: `${appName} support: email ${contactEmail}. Reply STOP to unsubscribe from SMS.`,
+      generatedSteps: []
+    };
+  }
+
+  if (!user) {
+    return {
+      reply: `Please sign up at ${(process.env.BASE_URL || `http://localhost:${port}`)} to start.`,
+      generatedSteps: []
+    };
+  }
+
+  if (user.subscribed !== 1 || user.status !== 'active') {
+    return {
+      reply: 'You are currently unsubscribed. Sign up again on the website to restart.',
+      generatedSteps: []
+    };
+  }
+
+  // Backward-compatible migration from old onboarding steps to the new one.
+  if (['ASK_FIRST_NAME', 'ASK_LAST_NAME', 'ASK_FREQUENCY', 'ASK_MORNING_TIME'].includes(user.step)) {
+    db.prepare("UPDATE users SET step = 'ASK_FULL_NAME', onboarding_goals_draft = NULL, updated_at = ? WHERE id = ?").run(
+      now,
+      user.id
+    );
+    return { reply: INITIAL_ONBOARDING_PROMPT, generatedSteps: [] };
+  }
+
+  if (user.step === 'ASK_FULL_NAME') {
+    const { firstName, lastName } = parseFullName(body);
+    if (!firstName || !lastName) {
+      return {
+        reply: "Please send both first and last name. Example: John Doe",
+        generatedSteps: []
+      };
+    }
+
+    db.prepare(
+      "UPDATE users SET first_name = ?, last_name = ?, step = 'ASK_NAME_CONFIRMATION', onboarding_goals_draft = NULL, updated_at = ? WHERE id = ?"
+    ).run(firstName, lastName, now, user.id);
+
+    return {
+      reply: `Just to make sure, your name is ${firstName} ${lastName}? Reply YES or NO.`,
+      generatedSteps: []
+    };
+  }
+
+  if (user.step === 'ASK_NAME_CONFIRMATION') {
+    if (isAffirmative(body)) {
+      db.prepare("UPDATE users SET step = 'ASK_GOALS_TODAY', updated_at = ? WHERE id = ?").run(now, user.id);
+      return {
+        reply: `Nice to meet you, ${user.first_name}.\nWhat are three things you want to accomplish today?`,
+        generatedSteps: []
+      };
+    }
+
+    if (isNegative(body)) {
+      db.prepare("UPDATE users SET step = 'ASK_FULL_NAME', first_name = NULL, last_name = NULL, updated_at = ? WHERE id = ?").run(
+        now,
+        user.id
+      );
+      return {
+        reply: "No problem. Please send your full name again. Example: John Doe",
+        generatedSteps: []
+      };
+    }
+
+    return {
+      reply: `Please reply YES or NO. I have: ${user.first_name || ''} ${user.last_name || ''}`.trim(),
+      generatedSteps: []
+    };
+  }
+
+  if (user.step === 'ASK_GOALS_TODAY' || user.step === 'AWAITING_DAILY_GOALS') {
+    const draft = parseGoalsDraft(user.onboarding_goals_draft);
+    const incoming = extractThreeGoals(body);
+    const combined = [...draft, ...incoming].slice(0, 3);
+
+    if (combined.length < 3) {
+      const missingCount = 3 - combined.length;
+      db.prepare('UPDATE users SET onboarding_goals_draft = ?, updated_at = ? WHERE id = ?').run(
+        JSON.stringify(combined),
+        now,
+        user.id
+      );
+      return { reply: `Got it. Give me ${missingCount} more.`, generatedSteps: [] };
+    }
+
+    const goals = combined.slice(0, 3);
+    const steps = await generateSimpleStepsForGoals(goals);
+
+    db.prepare('INSERT INTO goals (user_id, goal_text, plan_json, created_at) VALUES (?, ?, ?, ?)').run(
+      user.id,
+      goals.join(' | '),
+      JSON.stringify(steps),
+      now
+    );
+
+    // Send one message at a time: reply now + two follow-ups + final check-in note.
+    const reply = steps[0] || 'Here is your first plan step.';
+    const followUpSteps = steps.slice(1);
+    for (const stepText of followUpSteps) {
+      await deliverMessage({
+        userId: user.id,
+        toPhone: user.phone_e164,
+        body: stepText,
+        messageType: 'goal_step',
+        source
+      });
+    }
+    await deliverMessage({
+      userId: user.id,
+      toPhone: user.phone_e164,
+      body: "I'll check in later today.",
+      messageType: 'post_plan_checkin',
+      source
+    });
+
+    db.prepare("UPDATE users SET step = 'ACTIVE', onboarding_goals_draft = NULL, updated_at = ? WHERE id = ?").run(
+      now,
+      user.id
+    );
+
+    return { reply, generatedSteps: followUpSteps };
+  }
+
+  return { reply: 'Got it. I am tracking your progress. Reply STOP to unsubscribe, HELP for help.', generatedSteps: [] };
 }
 
 app.post('/api/signup', async (req, res) => {
@@ -154,7 +384,7 @@ app.post('/api/signup', async (req, res) => {
         db.prepare(`
           UPDATE users
           SET status = 'active',
-              step = 'ASK_FIRST_NAME',
+              step = 'ASK_FULL_NAME',
               consent_timestamp = ?,
               consent_ip = ?,
               subscribed = 1,
@@ -163,6 +393,7 @@ app.post('/api/signup', async (req, res) => {
               last_name = NULL,
               frequency_preference = NULL,
               preferred_morning_time = NULL,
+              onboarding_goals_draft = NULL,
               updated_at = ?
           WHERE id = ?
         `).run(consentTimestamp, ipAddress, timezoneValue, consentTimestamp, existing.id);
@@ -173,7 +404,7 @@ app.post('/api/signup', async (req, res) => {
         INSERT INTO users (
           phone_e164, status, step, consent_timestamp, consent_ip,
           subscribed, timezone, created_at, updated_at
-        ) VALUES (?, 'active', 'ASK_FIRST_NAME', ?, ?, 1, ?, ?, ?)
+        ) VALUES (?, 'active', 'ASK_FULL_NAME', ?, ?, 1, ?, ?, ?)
       `);
 
       const created = insert.run(phoneE164, consentTimestamp, ipAddress, timezoneValue, consentTimestamp, consentTimestamp);
@@ -193,8 +424,7 @@ app.post('/api/signup', async (req, res) => {
     }
 
     // Signup intentionally avoids related inserts to prevent FK races.
-    const firstPrompt = 'Hey! I\'m Victor - your accountability pal. What\'s your first name?';
-    const smsResult = await sendSms(phone, firstPrompt);
+    const smsResult = await sendSms(phone, INITIAL_ONBOARDING_PROMPT);
     if (smsResult.status === 'failed') {
       console.error('Twilio send failed on signup first prompt', {
         userId,
@@ -225,147 +455,181 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
 
   const from = normalizePhone(req.body.From || '');
   const body = (req.body.Body || '').trim();
-  const keyword = normalizeKeyword(body);
-  const now = dayjs.utc().toISOString();
   const twiml = new twilio.twiml.MessagingResponse();
+  const { reply } = await handleInboundMessage({ from, body, source: 'twilio' });
+  twiml.message(reply);
+  return res.type('text/xml').send(twiml.toString());
+});
 
-  if (!from) {
-    twiml.message(`${appName}: We could not read your phone number. Reply HELP for support at ${contactEmail}.`);
-    return res.type('text/xml').send(twiml.toString());
+app.get('/api/dev/simulator-status', (_req, res) => {
+  return res.json({ enabled: simulatorEnabled });
+});
+
+app.post('/api/dev/simulate-sms', async (req, res) => {
+  if (!simulatorEnabled) return res.status(404).json({ error: 'Not found' });
+
+  try {
+    const from = normalizePhone(req.body.from);
+    const body = String(req.body.body || '').trim();
+
+    if (!from) {
+      return res.status(400).json({ error: 'Provide a valid US phone number in `from`.' });
+    }
+    if (!body) {
+      return res.status(400).json({ error: 'Message body is required.' });
+    }
+
+    const result = await handleInboundMessage({ from, body, source: 'simulator' });
+
+    // Persist simulator replies so chat history mirrors real conversation flow.
+    const user = db.prepare('SELECT id, phone_e164 FROM users WHERE phone_e164 = ?').get(from);
+    if (user && result.reply) {
+      logOutboundMessage({
+        userId: user.id,
+        toPhone: user.phone_e164,
+        body: result.reply,
+        messageType: 'simulator_reply',
+        status: 'simulated'
+      });
+    }
+
+    return res.json({ ok: true, from, reply: result.reply, generatedSteps: result.generatedSteps || [] });
+  } catch (error) {
+    console.error('Dev simulator failed', { error: error.message });
+    return res.status(500).json({ error: 'Simulator failed. Please retry.' });
   }
+});
 
-  const user = db.prepare('SELECT * FROM users WHERE phone_e164 = ?').get(from);
-  const userId = user ? user.id : null;
+app.get('/api/dev/messages', (req, res) => {
+  if (!simulatorEnabled) return res.status(404).json({ error: 'Not found' });
 
-  db.prepare(
-    'INSERT INTO inbound_messages (user_id, from_phone, body, normalized_keyword, received_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(userId, from, body, keyword, now);
+  const phone = normalizePhone(req.query.phone);
+  if (!phone) return res.status(400).json({ error: 'Valid phone query param is required.' });
 
-  if (isStopKeyword(body)) {
-    if (user) {
-      db.prepare("UPDATE users SET subscribed = 0, status = 'unsubscribed', step = 'STOPPED', updated_at = ? WHERE id = ?").run(
-        now,
+  const user = db.prepare('SELECT id, phone_e164, step, status FROM users WHERE phone_e164 = ?').get(phone);
+  if (!user) return res.json({ ok: true, user: null, inbound: [], outbound: [] });
+
+  const inbound = db
+    .prepare('SELECT body, normalized_keyword, received_at FROM inbound_messages WHERE user_id = ? ORDER BY id ASC LIMIT 100')
+    .all(user.id);
+  const outbound = db
+    .prepare(
+      'SELECT body, message_type, status, error_message, created_at FROM outbound_messages WHERE user_id = ? ORDER BY id ASC LIMIT 100'
+    )
+    .all(user.id);
+
+  const timeline = [
+    ...outbound.map((m) => ({
+      side: 'victor',
+      body: m.body,
+      at: m.created_at,
+      messageType: m.message_type,
+      status: m.status
+    })),
+    ...inbound.map((m) => ({
+      side: 'user',
+      body: m.body,
+      at: m.received_at,
+      messageType: 'inbound',
+      status: 'received'
+    }))
+  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+
+  return res.json({ ok: true, user, inbound, outbound, timeline });
+});
+
+app.post('/api/dev/trigger', async (req, res) => {
+  if (!simulatorEnabled) return res.status(404).json({ error: 'Not found' });
+
+  try {
+    const phone = normalizePhone(req.body.phone);
+    const type = String(req.body.type || '').trim().toLowerCase();
+    if (!phone) return res.status(400).json({ error: 'Provide a valid US phone number in `phone`.' });
+    if (!['morning', 'midday', 'evening'].includes(type)) {
+      return res.status(400).json({ error: 'type must be morning, midday, or evening.' });
+    }
+
+    const user = db.prepare('SELECT id, first_name, phone_e164, subscribed, status FROM users WHERE phone_e164 = ?').get(phone);
+    if (!user) return res.status(404).json({ error: 'User not found. Sign up first on the main page.' });
+    if (user.subscribed !== 1 || user.status !== 'active') {
+      return res.status(400).json({ error: 'User is not active/subscribed.' });
+    }
+
+    const body = buildDailyMessageBody(type, user.first_name);
+    await deliverMessage({
+      userId: user.id,
+      toPhone: user.phone_e164,
+      body,
+      messageType: type,
+      source: 'simulator'
+    });
+
+    if (type === 'morning') {
+      db.prepare("UPDATE users SET step = 'AWAITING_DAILY_GOALS', updated_at = ? WHERE id = ?").run(
+        dayjs.utc().toISOString(),
         user.id
       );
     }
 
-    twiml.message(`You are unsubscribed from ${appName} SMS alerts and will receive no further messages.`);
-    return res.type('text/xml').send(twiml.toString());
+    return res.json({ ok: true, reply: body });
+  } catch (error) {
+    console.error('Dev trigger failed', { error: error.message });
+    return res.status(500).json({ error: 'Trigger failed. Please retry.' });
   }
+});
 
-  if (keyword === 'HELP') {
-    twiml.message(`${appName} support: email ${contactEmail}. Reply STOP to unsubscribe from SMS.`);
-    return res.type('text/xml').send(twiml.toString());
+app.post('/api/dev/reset-user', (req, res) => {
+  if (!simulatorEnabled) return res.status(404).json({ error: 'Not found' });
+
+  try {
+    const phone = normalizePhone(req.body.phone);
+    if (!phone) return res.status(400).json({ error: 'Provide a valid US phone number in `phone`.' });
+
+    const user = db.prepare('SELECT id, timezone FROM users WHERE phone_e164 = ?').get(phone);
+    if (!user) return res.status(404).json({ error: 'User not found. Start/Reset first.' });
+
+    const tz = user.timezone || process.env.DEFAULT_TIMEZONE || 'America/New_York';
+    const startUtc = dayjs().tz(tz).startOf('day').utc().toISOString();
+    const endUtc = dayjs().tz(tz).endOf('day').utc().toISOString();
+    const now = dayjs.utc().toISOString();
+
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM inbound_messages WHERE user_id = ?').run(user.id);
+      db.prepare('DELETE FROM outbound_messages WHERE user_id = ?').run(user.id);
+      db.prepare('DELETE FROM goals WHERE user_id = ? AND created_at >= ? AND created_at <= ?').run(
+        user.id,
+        startUtc,
+        endUtc
+      );
+      db.prepare(`
+        UPDATE users
+        SET status = 'active',
+            step = 'ASK_FULL_NAME',
+            subscribed = 1,
+            first_name = NULL,
+            last_name = NULL,
+            frequency_preference = NULL,
+            preferred_morning_time = NULL,
+            onboarding_goals_draft = NULL,
+            updated_at = ?
+        WHERE id = ?
+      `).run(now, user.id);
+    });
+    tx();
+
+    logOutboundMessage({
+      userId: user.id,
+      toPhone: phone,
+      body: INITIAL_ONBOARDING_PROMPT,
+      messageType: 'simulator_reply',
+      status: 'simulated'
+    });
+
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Dev reset failed', { error: error.message });
+    return res.status(500).json({ error: 'Reset failed. Please retry.' });
   }
-
-  if (!user) {
-    twiml.message(`Please sign up at ${(process.env.BASE_URL || `http://localhost:${port}`)} to start.`);
-    return res.type('text/xml').send(twiml.toString());
-  }
-
-  if (user.subscribed !== 1 || user.status !== 'active') {
-    twiml.message(`You are currently unsubscribed. Sign up again on the website to restart.`);
-    return res.type('text/xml').send(twiml.toString());
-  }
-
-  if (user.step === 'ASK_FIRST_NAME') {
-    const firstName = body.slice(0, 40).trim();
-    if (!firstName) {
-      twiml.message('Please reply with your first name.');
-      return res.type('text/xml').send(twiml.toString());
-    }
-
-    db.prepare("UPDATE users SET first_name = ?, step = 'ASK_LAST_NAME', updated_at = ? WHERE id = ?").run(
-      firstName,
-      now,
-      user.id
-    );
-    twiml.message(`Nice to meet you, ${firstName}. What's your last name?`);
-    return res.type('text/xml').send(twiml.toString());
-  }
-
-  if (user.step === 'ASK_LAST_NAME') {
-    const lastName = body.slice(0, 40).trim();
-    if (!lastName) {
-      twiml.message('Please reply with your last name.');
-      return res.type('text/xml').send(twiml.toString());
-    }
-
-    db.prepare("UPDATE users SET last_name = ?, step = 'ASK_FREQUENCY', updated_at = ? WHERE id = ?").run(
-      lastName,
-      now,
-      user.id
-    );
-
-    twiml.message('How often do you want to hear from me each day? Reply 1, 2, or 3.');
-    return res.type('text/xml').send(twiml.toString());
-  }
-
-  if (user.step === 'ASK_FREQUENCY') {
-    const frequency = parseFrequency(body);
-    if (!frequency) {
-      twiml.message('Please reply with 1, 2, or 3. 1=morning only, 2=morning+evening, 3=morning+midday+evening.');
-      return res.type('text/xml').send(twiml.toString());
-    }
-
-    db.prepare("UPDATE users SET frequency_preference = ?, step = 'ASK_MORNING_TIME', updated_at = ? WHERE id = ?").run(
-      frequency,
-      now,
-      user.id
-    );
-
-    twiml.message('One more thing... when do you usually start your day?');
-    return res.type('text/xml').send(twiml.toString());
-  }
-
-  if (user.step === 'ASK_MORNING_TIME') {
-    const preferredMorningTime = parseMorningTimeToHHMM(body);
-    if (!preferredMorningTime) {
-      twiml.message('Please reply with a time like 7am, 7:30am, or 07:30.');
-      return res.type('text/xml').send(twiml.toString());
-    }
-
-    db.prepare("UPDATE users SET preferred_morning_time = ?, step = 'ACTIVE', updated_at = ? WHERE id = ?").run(
-      preferredMorningTime,
-      now,
-      user.id
-    );
-
-    const userTz = user.timezone || process.env.DEFAULT_TIMEZONE || 'America/New_York';
-    ensureSchedulesForDate(dayjs().tz(userTz).format('YYYY-MM-DD'));
-
-    twiml.message('Perfect. You are all set. I will text you on your schedule. Reply STOP to unsubscribe, HELP for help.');
-    return res.type('text/xml').send(twiml.toString());
-  }
-
-  if (user.step === 'AWAITING_DAILY_GOALS') {
-    const goals = extractThreeGoals(body);
-    if (goals.length < 3) {
-      twiml.message('Please send 3 goals separated by commas or new lines.');
-      return res.type('text/xml').send(twiml.toString());
-    }
-
-    const steps = await generateSimpleStepsForGoals(goals);
-
-    db.prepare('INSERT INTO goals (user_id, goal_text, plan_json, created_at) VALUES (?, ?, ?, ?)').run(
-      user.id,
-      goals.join(' | '),
-      JSON.stringify(steps),
-      now
-    );
-
-    for (const stepText of steps) {
-      await sendAndLog(user.id, user.phone_e164, stepText, 'goal_step');
-    }
-
-    db.prepare("UPDATE users SET step = 'ACTIVE', updated_at = ? WHERE id = ?").run(now, user.id);
-
-    twiml.message('Great goals. I just sent your 3 tiny action steps.');
-    return res.type('text/xml').send(twiml.toString());
-  }
-
-  twiml.message('Got it. I am tracking your progress. Reply STOP to unsubscribe, HELP for help.');
-  return res.type('text/xml').send(twiml.toString());
 });
 
 app.get('/health', (_req, res) => {

@@ -8,6 +8,11 @@
   </head>
   <body>
     <main class="container">
+      <nav class="page-nav" aria-label="Primary">
+        <a class="active" href="/">SMS Signup</a>
+        <a id="simulatorNavLink" href="/simulator" style="display:none;">Simulator</a>
+      </nav>
+
       <section class="card">
         <h1>Victor's Accountability App</h1>
         <form id="signupForm">
@@ -33,10 +38,27 @@
       <footer>
         <a href="/privacy">Privacy Policy</a> |
         <a href="/terms">Terms and Conditions</a> |
+        <a id="simulatorLink" href="/simulator" style="display:none;">Simulator (dev)</a>
+        <span id="simulatorSeparator" style="display:none;"> | </span>
         Contact: <a href="mailto:support@victorsaccountabilityapp.com">support@victorsaccountabilityapp.com</a>
       </footer>
     </main>
 
     <script src="/app.js"></script>
+    <script>
+      (async () => {
+        try {
+          const response = await fetch('/api/dev/simulator-status');
+          const data = await response.json();
+          if (response.ok && data.enabled) {
+            document.getElementById('simulatorLink').style.display = 'inline';
+            document.getElementById('simulatorSeparator').style.display = 'inline';
+            document.getElementById('simulatorNavLink').style.display = 'inline-block';
+          }
+        } catch (_) {
+          // no-op
+        }
+      })();
+    </script>
   </body>
 </html>
