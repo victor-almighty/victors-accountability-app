@@ -24,17 +24,12 @@ const simulatorEnabled =
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
-app.get('/simulator', (req, res) => {
-  if (!simulatorEnabled) return res.status(404).send('Not found');
-  return res.sendFile(path.join(process.cwd(), 'public', 'simulator.html'));
-});
-
-app.get('/simulator.html', (req, res) => {
-  if (!simulatorEnabled) return res.status(404).send('Not found');
-  return res.sendFile(path.join(process.cwd(), 'public', 'simulator.html'));
-});
 
 app.use(express.static(path.join(process.cwd(), 'public')));
+
+app.get('/', (_req, res) => {
+  res.sendFile(path.join(process.cwd(), 'public', 'index.html'));
+});
 
 app.get('/privacy', (_req, res) => {
   res.sendFile(path.join(process.cwd(), 'public', 'privacy.html'));

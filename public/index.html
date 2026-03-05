@@ -9,15 +9,15 @@
   <body>
     <main class="container">
       <nav class="page-nav" aria-label="Primary">
-        <a class="active" href="/">SMS Signup</a>
-        <a id="simulatorNavLink" href="/simulator" style="display:none;">Simulator</a>
+        <button id="tabSignup" class="tab-btn active" type="button">SMS Signup</button>
+        <button id="tabSimulator" class="tab-btn" type="button" style="display:none;">Simulator</button>
       </nav>
 
-      <section class="card">
+      <section id="viewSignup" class="card">
         <h1>Victor's Accountability App</h1>
         <form id="signupForm">
-          <label for="phone">US phone number</label>
-          <input id="phone" name="phone" required placeholder="(404) 555-1234" />
+          <label for="signupPhone">US phone number</label>
+          <input id="signupPhone" name="phone" required placeholder="(404) 555-1234" />
 
           <div class="checkbox-row">
             <input id="consent" name="consent" type="checkbox" required />
@@ -35,30 +35,44 @@
         <div id="result"></div>
       </section>
 
+      <section id="viewSimulator" class="card hidden">
+        <h1>Web SMS Simulator</h1>
+        <p class="small">Simulate the exact SMS flow locally without carrier delivery.</p>
+
+        <div class="chat-header">
+          <div class="field">
+            <label for="fromPhone">From phone (test user)</label>
+            <input id="fromPhone" placeholder="(404) 555-1234" />
+          </div>
+          <button id="startBtn" type="button">Start / Reset User</button>
+          <button id="loadBtn" type="button">Load History</button>
+          <button id="clearBtn" type="button">Clear / Reset</button>
+        </div>
+
+        <div id="chat" class="chat-window"></div>
+
+        <div class="quick-actions">
+          <button id="triggerMorning" type="button">Trigger Morning</button>
+          <button id="triggerMidday" type="button">Trigger Midday</button>
+          <button id="triggerEvening" type="button">Trigger Evening</button>
+        </div>
+
+        <div class="composer">
+          <input id="messageInput" placeholder="Type as user and press Enter..." />
+          <button id="sendBtn" type="button">Send</button>
+        </div>
+        <div class="small">Type as the user, press Enter to send.</div>
+
+        <div id="status" class="status small"></div>
+      </section>
+
       <footer>
         <a href="/privacy">Privacy Policy</a> |
         <a href="/terms">Terms and Conditions</a> |
-        <a id="simulatorLink" href="/simulator" style="display:none;">Simulator (dev)</a>
-        <span id="simulatorSeparator" style="display:none;"> | </span>
         Contact: <a href="mailto:support@victorsaccountabilityapp.com">support@victorsaccountabilityapp.com</a>
       </footer>
     </main>
 
     <script src="/app.js"></script>
-    <script>
-      (async () => {
-        try {
-          const response = await fetch('/api/dev/simulator-status');
-          const data = await response.json();
-          if (response.ok && data.enabled) {
-            document.getElementById('simulatorLink').style.display = 'inline';
-            document.getElementById('simulatorSeparator').style.display = 'inline';
-            document.getElementById('simulatorNavLink').style.display = 'inline-block';
-          }
-        } catch (_) {
-          // no-op
-        }
-      })();
-    </script>
   </body>
 </html>
